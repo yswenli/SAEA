@@ -23,10 +23,10 @@
 *
 *=====================================================================
 *修改标记
-*修改时间：2026/11/28 11:56:11
+*修改时间：2026/12/4 10:00:00
 *修改人： yswenli
-*版本号： v26.11.27.1
-*描述：对端 EOF 排空优先使用 RemoteEofDrainTimeout，未配置时沿用 DrainTimeout 与 5 秒兜底
+*版本号： v26.11.28.1
+*描述：写方向已失效时的排空告警降为 Debug，TLS 远端关闭属预期收尾
 *
 *****************************************************************************/
 using System;
@@ -1078,9 +1078,9 @@ namespace SAEA.Sockets.Pipeline
                 var drained = await WaitForInFlightAsync(timeout, true).ConfigureAwait(false);
                 if (!drained)
                 {
-                    // 写方向已失效时没有可排空的对象：继续等只会让业务把剩余内容白读完。
+                    // TLS 远端关闭后写方向不可恢复，继续排空没有意义：这是预期收尾而非告警。
                     if (Volatile.Read(ref _writeFailed) != 0)
-                        LogHelper.Warn("对端半关后写方向已失效，跳过剩余排空直接收口:" + _stream.ChannelId, null);
+                        LogHelper.Debug("对端半关后写方向已失效，跳过剩余排空直接收口:" + _stream.ChannelId);
                     else
                         LogHelper.Warn("对端半关后在途消息排空超时，继续收口:" + _stream.ChannelId, null);
                 }

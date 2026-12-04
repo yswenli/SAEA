@@ -23,10 +23,10 @@
 *
 *=====================================================================
 *修改标记
-*修改时间：2026/11/28 14:01:10
+*修改时间：2026/12/4 15:10:00
 *修改人： yswenli
-*版本号： v26.11.27.1
-*描述：抽取发送失败收尾分级为 SendTeardownClassifier；End 明文分支改用套接字快照并在同步抛出时归还写闸门
+*版本号： v26.11.28.1
+*描述：TLS 收尾判定收紧为「连接已关闭且异常为 IOException」；End 的收尾发送纳入同一分级
 *
 *****************************************************************************/
 using SAEA.Common;
@@ -663,8 +663,11 @@ namespace SAEA.Sockets.Core.Tcp
                         var ex = t.Exception?.GetBaseException();
                         if (ex == null) return;
 
-                        // 关闭/重置/回收类失败属预期收尾，不该按错误级别上报
-                        if (SendTeardownClassifier.IsExpectedSendTeardown(ex))
+                        // 关闭/重置/回收类失败属预期收尾，不该按错误级别上报；
+                        // TLS 对端关闭后 BC 已置 closed/failed，后续写入失败同属收尾而非故障；
+                        // 但关闭态下仍需是 IO 失败才算收尾，锁等待超时等非 IO 异常要照常上报。
+                        var tlsClosed = connection.IsTlsClosed;
+                        if (SendTeardownClassifier.IsExpectedSendTeardown(ex) || (tlsClosed && ex is IOException))
                             LogHelper.Debug($"TLS 发送时连接已收尾:{tokenId}", ex);
                         else
                             OnError?.Invoke(tokenId, ex);
@@ -1261,8 +1264,10 @@ namespace SAEA.Sockets.Core.Tcp
                 catch (Exception ex)
                 {
                     // 与明文发送同口径分级，但必须重新抛出：调用方拿到的 Task 仍要失败
+                    // TLS 关闭态下只有 IO 失败才是收尾，锁等待超时等非 IO 异常仍需上报。
                     var tokenId = userToken?.ID ?? "";
-                    if (SendTeardownClassifier.IsExpectedSendTeardown(ex))
+                    var tlsClosed = connection.IsTlsClosed;
+                    if (SendTeardownClassifier.IsExpectedSendTeardown(ex) || (tlsClosed && ex is IOException))
                         LogHelper.Debug($"TLS 发送时连接已收尾:{tokenId}", ex);
                     else
                         OnError?.Invoke(tokenId, ex);
@@ -1379,7 +1384,9 @@ namespace SAEA.Sockets.Core.Tcp
                     }
                     catch (Exception ex)
                     {
-                        if (SendTeardownClassifier.IsExpectedSendTeardown(ex))
+                        // 收尾发送同样按「预期收尾或 TLS 已关闭的 IO 失败」分级：
+                        // 关闭态下的非 IO 异常（如锁等待超时）仍是真实故障，不能吞。
+                        if (SendTeardownClassifier.IsExpectedSendTeardown(ex) || (connection.IsTlsClosed && ex is IOException))
                             LogHelper.Debug($"TLS 收尾发送时连接已收尾:{sessionId ?? ""}", ex);
                         else
                             OnError?.Invoke(sessionId ?? "", ex);

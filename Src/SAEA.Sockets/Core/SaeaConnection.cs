@@ -23,10 +23,10 @@
 *
 *=====================================================================
 *修改标记
-*修改时间：2026/11/24 18:29:57
+*修改时间：2026/12/4 10:00:00
 *修改人： yswenli
-*版本号： v26.11.24.2
-*描述：排空开始时一并解除应用级暂停，避免排空一直等满超时
+*版本号： v26.11.28.1
+*描述：TLS 写前在锁内检查关闭态并快速失败，避免进入已关闭的 BC 连接
 *
 *****************************************************************************/
 using SAEA.Common.Caching;
@@ -182,6 +182,9 @@ namespace SAEA.Sockets.Core
 
         /// <summary>TLS 状态；未启用 TLS 时为 null。</summary>
         public ISaeaTlsContext Tls => _tls;
+
+        /// <summary>是否已附加 TLS 且 TLS 连接已关闭。</summary>
+        internal bool IsTlsClosed => _tls != null && _tls.IsClosed;
 
         /// <summary>是否已附加 TLS 传输。</summary>
         public bool IsTlsActive => _tls != null;
@@ -464,6 +467,11 @@ namespace SAEA.Sockets.Core
                     .ConfigureAwait(false);
                 if (!acquired)
                     throw new TimeoutException("TLS 出站处理超时。");
+
+                // 与 CloseInput/Close 共用同一把锁：对端关闭 TLS 后 BC 已置 closed/failed，
+                // 此时再进入 BC 只会抛出语义不明的异常，直接在锁内快速失败。
+                if (_tls.IsClosed)
+                    throw new IOException("TLS 连接已关闭，不能继续写入。");
 
                 _tls.WriteApplicationData(buffer, offset, count);
                 records = CaptureOutputTracked();

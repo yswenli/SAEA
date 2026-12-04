@@ -617,7 +617,8 @@ async Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken ct
 
 - 接收返回 `0` / `SocketError`：
   - 完成 `PipeWriter`，`SaeaStream.ReadAsync` 返回 `0`；
-  - TLS 模式先 `CloseInput()`，把 close_notify 交给 `DrainOutput()` 发送（尽力而为）；
+  - TLS 模式调用 `CloseInput()`：它只是「输入方向到达 EOF」的通知，不会发送 close_notify；对端未先发 close_notify 时 BC 会把连接判为失败，写方向随之失效；
+  - TLS 下对端关闭即终态：不再承诺「半关后写完响应」，与明文 TCP 的半关语义不同；
   - 触发 `OnDisconnected`，从 `SessionManager` / `ChannelManager` 移除。
 - 主动 `Dispose`：
   1. `_state = Closing`；

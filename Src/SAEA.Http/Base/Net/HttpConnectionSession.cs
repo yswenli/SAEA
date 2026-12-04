@@ -22,10 +22,10 @@
  *
  *=====================================================================
  *修改标记
- *修改时间：2026/11/26 16:21:35
+ *修改时间：2026/12/4 15:10:00
  *修改人： yswenli
- *版本号： v26.11.26.1
- *描述：新增接收 ReadOnlyMemory 的 WriteBytesAsync 与 WriteBytesSafeAsync，byte[] 重载委托给新重载
+ *版本号： v26.11.28.1
+ *描述：写失败收口改为带场景描述，WebSocket 原始发送复用同一「每连接一条 Debug + 失效即收口」逻辑
  *
  *****************************************************************************/
 using System;
@@ -53,6 +53,8 @@ namespace SAEA.Http.Base.Net
         private readonly object _writeGate = new object();
 
         private int _pendingWrites;
+
+        private int _writeFailureHandled;
 
         private TaskCompletionSource<bool> _writeDrained;
 
@@ -189,7 +191,7 @@ namespace SAEA.Http.Base.Net
             }
             catch (Exception ex)
             {
-                LogHelper.Debug("HTTP 响应写出失败:" + (Channel == null ? string.Empty : Channel.Id) + "," + ex.Message);
+                HandleWriteFailure(ex, "HTTP 响应写出失败");
             }
         }
 
@@ -308,7 +310,34 @@ namespace SAEA.Http.Base.Net
             }
             catch (Exception ex)
             {
-                LogHelper.Debug("HTTP 响应写出失败:" + (Channel == null ? string.Empty : Channel.Id) + "," + ex.Message);
+                HandleWriteFailure(ex, "HTTP 响应写出失败");
+            }
+        }
+
+        /// <summary>
+        /// 写出失败后的统一收口：连接已不活跃时直接忽略，否则只记一次日志，
+        /// 并在链路真实失效时请求关闭，避免流式响应继续逐块白写。
+        /// </summary>
+        /// <param name="ex">写出失败异常</param>
+        /// <param name="description">失败场景描述，写入唯一一条 Debug 日志</param>
+        private void HandleWriteFailure(Exception ex, string description)
+        {
+            var channel = Channel;
+
+            // 连接已在收口时，剩余写入必然继续失败，重复记录只会刷屏。
+            if (channel == null || !channel.IsActive)
+                return;
+
+            if (Interlocked.CompareExchange(ref _writeFailureHandled, 1, 0) == 0)
+                LogHelper.Debug(description + ":" + channel.Id + "," + ex.Message);
+
+            // 底层发送失败会被包装成 ChannelClosedException，说明写方向已不可用：
+            // 先请求关闭让 Channel.IsActive 转 false，流式/大文件响应下一轮检查即可退出。
+            // 本地排队拒绝（如 MaxPendingWrites 的 InvalidOperationException）不代表链路失效，不能据此断连。
+            if (ex is ChannelClosedException)
+            {
+                // 关闭流程自身再抛异常不能反向破坏 safe 写「不向业务抛出」的契约。
+                try { _ = channel.CloseAsync("http-write-failed"); } catch { }
             }
         }
 
@@ -362,7 +391,9 @@ namespace SAEA.Http.Base.Net
             }
             catch (Exception ex)
             {
-                LogHelper.Debug("WebSocket 发送失败:" + (Channel == null ? string.Empty : Channel.Id) + "," + ex.Message);
+                // WebSocket 升级后的收发与普通响应共用同一收口：每连接最多一条 Debug，
+                // 底层发送失败时同样提前关闭，避免继续白写。
+                HandleWriteFailure(ex, "WebSocket 发送失败");
             }
             finally
             {

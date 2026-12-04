@@ -23,10 +23,10 @@
 *
 *=====================================================================
 *修改标记
-*修改时间：2026/11/28 14:16:18
+*修改时间：2026/12/4 15:10:00
 *修改人： yswenli
-*版本号： v26.11.27.1
-*描述：发送失败与服务端同口径分级；同步发送不再按 Connected 预判拒发；断开通知去重
+*版本号： v26.11.28.1
+*描述：TLS 发送续体收尾判定收紧为「连接已关闭且异常为 IOException」，非 IO 故障仍上报
 *
 *****************************************************************************/
 using SAEA.Common;
@@ -811,9 +811,10 @@ namespace SAEA.Sockets.Core.Tcp
             connection.SendApplicationData(data).ContinueWith(
                 t =>
                 {
-                    // 关闭/重置/回收类失败属预期收尾，不该按错误级别上报
+                    // 关闭/重置/回收类失败属预期收尾，不该按错误级别上报；
+                    // TLS 连接已关闭时仅 IO 失败视为收尾，非 IO 异常仍需上报。
                     var ex = t.Exception.GetBaseException();
-                    if (SendTeardownClassifier.IsExpectedSendTeardown(ex))
+                    if (SendTeardownClassifier.IsExpectedSendTeardown(ex) || (connection.IsTlsClosed && ex is IOException))
                         LogHelper.Debug($"TLS 发送时连接已收尾:{_userToken?.ID ?? ""}", ex);
                     else
                         RaiseError(_userToken?.ID ?? "", ex);

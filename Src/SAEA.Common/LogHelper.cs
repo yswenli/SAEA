@@ -23,10 +23,10 @@
 *
 *=====================================================================
 *修改标记
-*修改时间：2026/11/28 14:00:14
+*修改时间：2026/12/4 15:10:00
 *修改人： yswenli
-*版本号： v26.11.27.1
-*描述：补充 Debug 无级别开关与首次异常序列化开销说明
+*版本号： v26.11.28.1
+*描述：新增 DebugEnabled 全局开关；日志改为 FIFO 队列并在入队时记录时间戳；Debug 只入队一次，消除重复控制台输出
 *
 *****************************************************************************/
 using SAEA.Common.IO;
@@ -38,6 +38,7 @@ using System.Collections.Concurrent;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading;
 
 namespace SAEA.Common
 {
@@ -48,11 +49,26 @@ namespace SAEA.Common
     {
         static string _logPath;
 
-        static ConcurrentBag<LogItem> _cache;
+        static ConcurrentQueue<LogItem> _cache;
+
+        static int _debugEnabled = 1;
 
         static long _maxFileSize = 10 * 1024 * 1024;
         static int _maxLogFileCount = 10;
         static bool _fileSizeLimitEnabled = false;
+
+        /// <summary>
+        /// 全局 Debug 日志开关，默认开启
+        /// </summary>
+        /// <remarks>
+        /// 关闭后所有 <see cref="Debug(string, object[])"/> / <see cref="Debug(string, byte[])"/> 重载直接返回，
+        /// 不构造字符串、不序列化参数、不写控制台与日志文件。
+        /// </remarks>
+        public static bool DebugEnabled
+        {
+            get => Volatile.Read(ref _debugEnabled) != 0;
+            set => Volatile.Write(ref _debugEnabled, value ? 1 : 0);
+        }
 
         /// <summary>
         /// 设置单个日志文件的最大字节数，设置后启用按大小滚动
@@ -145,7 +161,7 @@ namespace SAEA.Common
         /// </summary>
         static LogHelper()
         {
-            _cache = new ConcurrentBag<LogItem>();
+            _cache = new ConcurrentQueue<LogItem>();
 
             _logPath = PathHelper.GetCurrentPath("Logs");
 
@@ -163,12 +179,12 @@ namespace SAEA.Common
 
                         for (int i = 0; i < count; i++)
                         {
-                            if (_cache.TryTake(out LogItem logItem))
+                            if (_cache.TryDequeue(out LogItem logItem))
                             {
                                 try
                                 {
                                     var fileName = PathHelper.GetFilePath(_logPath, logItem.Type + DateTimeHelper.ToString("yyyyMMdd") + ".log");
-                                    var msg = $"{DateTimeHelper.ToString()}   {logItem.Type}   {logItem.Msg}{Environment.NewLine}";
+                                    var msg = $"{logItem.Time}   {logItem.Type}   {logItem.Msg}{Environment.NewLine}";
                                     Console.WriteLine(msg);
                                     WriteToFile(fileName, msg);
                                 }
@@ -187,7 +203,7 @@ namespace SAEA.Common
         /// <param name="msg">日志内容</param>
         static void Write(string type, string msg)
         {
-            _cache.Add(new LogItem() { Type = type, Msg = msg });
+            _cache.Enqueue(new LogItem() { Type = type, Msg = msg, Time = DateTimeHelper.ToString() });
         }
 
         /// <summary>
@@ -241,50 +257,57 @@ namespace SAEA.Common
         }
 
         /// <summary>
-        /// 记录调试日志，同时输出到控制台与日志文件
+        /// 记录调试日志，输出到控制台与日志文件
         /// </summary>
         /// <remarks>
-        /// Debug 没有级别开关，每次调用都会写入控制台与日志文件。
+        /// 输出受 <see cref="DebugEnabled"/> 控制，关闭时不构造字符串、不序列化参数、不产生任何输出。
         /// 首次传入异常时会有一次性的 JSON 契约初始化开销（约几十毫秒），热路径不要高频调用带异常的 Debug。
         /// </remarks>
         /// <param name="des">调试描述</param>
         /// <param name="params">附加参数，可为 null</param>
         public static void Debug(string des, params object[] @params)
         {
+            if (!DebugEnabled) return;
+
             string paramStr = string.Empty;
 
             if (@params != null && @params.Any())
             {
                 paramStr = SerializeHelper.Serialize(@params);
             }
-            ConsoleHelper.WriteLine($"[Debug] {des}\tparams:{paramStr}");
             Write($"[Debug]", $"{des}\tparams:{paramStr}");
         }
 
         /// <summary>
-        /// 记录字节数据的调试日志，按 UTF-8 解码，同时输出到控制台与日志文件
+        /// 记录字节数据的调试日志，按 UTF-8 解码，输出到控制台与日志文件
         /// </summary>
+        /// <remarks>
+        /// 输出受 <see cref="DebugEnabled"/> 控制，关闭时不解码字节、不产生任何输出。
+        /// </remarks>
         /// <param name="des">调试描述</param>
         /// <param name="data">字节数据，为 null 或空时记录「内容为空」</param>
         public static void Debug(string des, byte[] data)
         {
+            if (!DebugEnabled) return;
+
             var result = "内容为空";
             if (data != null && data.Any())
             {
                 result = Encoding.UTF8.GetString(data);
             }
-            ConsoleHelper.WriteLine($"[Debug] {des}\t{result}");
             Write("[Debug]", $"{des}\t{result}");
         }
     }
 
     /// <summary>
-    /// 日志条目，保存日志类型与内容
+    /// 日志条目，保存日志类型、内容与入队时刻
     /// </summary>
     internal struct LogItem
     {
         public string Type { get; set; }
 
         public string Msg { get; set; }
+
+        public string Time { get; set; }
     }
 }

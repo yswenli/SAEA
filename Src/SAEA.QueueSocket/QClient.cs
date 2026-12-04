@@ -353,11 +353,10 @@ namespace SAEA.QueueSocket
             {
                 await pipeline.WriteAsync(frame).ConfigureAwait(false);
             }
-            catch (Exception ex)
+            catch (Exception)
             {
                 // 未成功移交时由本方法归还背衬缓冲，已移交的帧由传输层负责。
                 frame.Dispose();
-                LogHelper.Debug("QueueSocket 批量发布失败:" + ex.Message);
             }
         }
 
